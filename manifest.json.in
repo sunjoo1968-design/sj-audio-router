@@ -1,0 +1,10 @@
+{
+  "name": "sj-audio-router",
+  "id": "com.sunjoo.sj-audio-router",
+  "display_name": "SJ-Audio Router",
+  "version": "@PROJECT_VERSION@",
+  "os_arch": "windows-x64",
+  "authors": ["SunjooAn"],
+  "description": "SunjooAn / OBS 33",
+  "urls": {}
+}
