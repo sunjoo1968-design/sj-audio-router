@@ -1,3 +1,5 @@
+#include <QLocalSocket>
+#include <QLocalServer>
 #include "meter.hpp"
 #include "output.hpp"
 #include <QtWidgets/QtWidgets>
@@ -373,6 +375,8 @@ struct Dock : QWidget {
         top->addWidget(view, 1);
         auto add = new QPushButton("＋ 미디어 추가");
         top->addWidget(add);
+        top->addWidget(deck);
+        initDeck();
         top->addWidget(locked);
         connect(add, &QPushButton::clicked, this, [this] { picker(); });
         connect(locked, &QCheckBox::toggled, add, &QWidget::setDisabled);
@@ -937,6 +941,126 @@ struct Dock : QWidget {
         requestSave();
         sync();
     }
+    bool loadingDeck = false;
+    QHash<QString, quint64> monitorRevision;
+    QLocalServer *remote = new QLocalServer(this);
+    QCheckBox *deck = new QCheckBox("Stream Deck");
+    QJsonObject deckRequest(QJsonObject q) {
+        auto op = q["op"].toString();
+        auto fail = [](QString e){ return QJsonObject{{"error", e}}; };
+        if (closing) return fail("종료 중");
+        if (op == "list") {
+            QJsonArray inputs;
+            for (const auto &x : inventory()) inputs.append(x.name);
+            return {{"ok", true}, {"inputs", inputs}, {"presets", QJsonArray::fromStringList(presets.keys())}};
+        }
+        if (locked->isChecked() && op != "status") return fail("방송 잠금");
+        if (op == "preset") {
+            auto name = q["name"].toString();
+            if (!presets.contains(name)) return fail("프리셋 없음");
+            recall(presets[name].toObject());
+            return {{"ok", true}};
+        }
+        auto source = q["source"].toString();
+        OBSSourceAutoRelease s = obs_get_source_by_name(source.toUtf8());
+        if (!s || !(obs_source_get_output_flags(s) & OBS_SOURCE_AUDIO) || obs_source_removed(s))
+            return fail("오디오 소스 없음");
+        int i = q["bus"].toInt(0);
+        if (i < 0 || i >= N) return fail("잘못된 출력");
+        auto f = filter(s);
+        OBSDataAutoRelease d = f ? obs_source_get_settings(f) : obs_data_create();
+        bool obs = !i && obs_source_get_monitoring_enabled(s);
+        bool enabled = obs_data_get_bool(d, onKey(i));
+        int level = f ? int(obs_data_get_int(d, keys[i])) : 100;
+        if (op == "status") {
+            QJsonArray levels;
+            const auto tap = taps.find(obs_source_get_uuid(s));
+            if (tap != taps.end())
+                for (auto &lane : tap->second->meter.channel) levels.append(double(lane.rms.load()));
+            return {{"ok", true}, {"mode", obs ? "OBS" : enabled && f && obs_source_enabled(f) ? "SJ" : "OFF"},
+                    {"level", level}, {"locked", locked->isChecked()}, {"meters", levels}};
+        }
+        bool mic = op == "mic";
+        auto mode = q["mode"].toString();
+        if (mic && (i || !QStringList{"OBS","SJ","toggle","OFF"}.contains(mode))) return fail("모니터 설정 오류");
+        if (mic && mode == "toggle") mode = obs ? "SJ" : "OBS";
+        bool adjust = op == "volume" || op == "delta";
+        if (!mic && !adjust && op != "on" && op != "off" && op != "toggle") return fail("지원하지 않는 동작");
+        bool next = mic ? mode == "SJ" : adjust ? enabled : op == "on" || (op == "toggle" && !enabled);
+        if (next && obs && !mic) return fail("외부 마이크 전환 사용");
+        if (next && !enabled && i && !strcmp(obs_source_get_unversioned_id(s), "wasapi_input_capture") &&
+            !q["allowSpeaker"].toBool()) return fail("마이크 출력 확인 필요");
+        QString endpoint = obs_data_get_string(d, deviceKey(i));
+        if (endpoint.isEmpty()) endpoint = devices[i]->currentData().toString();
+        if (next && (endpoint.isEmpty() || (f && !obs_source_enabled(f)))) return fail("장치 또는 필터 확인");
+        if (adjust) level = std::clamp((op == "delta" ? level : 0) + std::clamp(q["level"].toInt(),-100,100),0,100);
+        if (!f && (next || adjust)) f = filter(s,true);
+        if (!f && (next || adjust)) return fail("필터 생성 실패");
+        if (mic && obs && mode != "OBS") obs_source_set_monitoring_enabled(s,false);
+        if (f) {
+            OBSDataAutoRelease patch = obs_data_create();
+            obs_data_set_bool(patch,onKey(i),next);
+            obs_data_set_int(patch,keys[i],level);
+            if (mic) obs_data_set_bool(patch,"taken",next && (obs || obs_data_get_bool(d,"taken")));
+            obs_source_update(f,patch);
+        }
+        if (mic && mode == "OBS") obs_source_set_monitoring_enabled(s,true);
+        const QString uid = obs_source_get_uuid(s);
+        if (!i && !adjust) ++monitorRevision[uid];
+        sync();
+        if (mic && next && obs) {
+            const auto revision = monitorRevision[uid];
+            QTimer::singleShot(1800, this, [this, uid, revision] {
+                if (closing || monitorRevision.value(uid) != revision) return;
+                OBSSourceAutoRelease src = obs_get_source_by_uuid(uid.toUtf8());
+                if (!src || obs_source_get_monitoring_enabled(src)) return;
+                auto fx = filter(src);
+                if (!fx) return;
+                OBSDataAutoRelease data = obs_source_get_settings(fx);
+                if (!obs_data_get_bool(data,"taken") || !obs_data_get_bool(data,onKey(0))) return;
+                QString direct = obs_data_get_string(data,deviceKey(0));
+                auto it = directBuses[0].find(direct);
+                auto bus = it == directBuses[0].end() ? buses[0].get() : it->second.get();
+                if (bus->state.load() == 2 && obs_source_enabled(fx)) return;
+                OBSDataAutoRelease patch = obs_data_create();
+                obs_data_set_bool(patch,onKey(0),false);
+                obs_data_set_bool(patch,"taken",false);
+                obs_source_update(fx,patch);
+                obs_source_set_monitoring_enabled(src,true);
+                sync();
+                requestSave();
+            });
+        }
+        requestSave();
+        return {{"ok", true}};
+    }
+    void initDeck() {
+        remote->setSocketOptions(QLocalServer::UserAccessOption);
+        connect(deck,&QCheckBox::toggled,this,[this](bool on){
+            remote->close();
+            if (on && !remote->listen("SunjooAn.SJAudioRouter.v1")) {
+                deck->setChecked(false);
+                deck->setToolTip(remote->errorString());
+            }
+            if (!closing && !loadingDeck) requestSave();
+        });
+        connect(remote,&QLocalServer::newConnection,this,[this]{
+            while (auto socket = remote->nextPendingConnection()) {
+                socket->setReadBufferSize(8192);
+                connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);
+                QTimer::singleShot(2000,socket,&QLocalSocket::abort);
+                auto read = [this,socket]{
+                    if (!socket->canReadLine() || !remote->isListening() || socket->property("done").toBool()) return;
+                    socket->setProperty("done",true);
+                    auto response = deckRequest(QJsonDocument::fromJson(socket->readLine()).object());
+                    socket->write(QJsonDocument(response).toJson(QJsonDocument::Compact)+"\n");
+                    socket->disconnectFromServer();
+                };
+                connect(socket,&QLocalSocket::readyRead,this,read);
+                read();
+            }
+        });
+    }
     void edit(QString id, int i, bool adjust) {
         if (locked->isChecked() || closing)
             return;
@@ -1061,13 +1185,19 @@ struct Dock : QWidget {
         if (saving) {
             obs_data_set_string(settings, "sj-presets",
                                 QJsonDocument(presets).toJson(QJsonDocument::Compact));
+            obs_data_set_bool(settings, "sj-deck", deck->isChecked());
             obs_data_set_bool(settings, "sj-locked", locked->isChecked());
         } else {
             presets = QJsonDocument::fromJson(obs_data_get_string(settings, "sj-presets")).object();
+            
+            loadingDeck = true;
+            deck->setChecked(obs_data_get_bool(settings, "sj-deck"));
+            loadingDeck = false;
             locked->setChecked(obs_data_get_bool(settings, "sj-locked"));
         }
     }
     void shutdown() {
+        remote->close();
         closing = true;
         timer.stop();
         meterTimer.stop();

@@ -1,6 +1,8 @@
-# SJ-Audio Router v0.1.5 · SunjooAn
+# SJ-Audio Router v1.0.0 · SunjooAn
 
-OBS Studio 33 Windows x64 시험용. 현장 방송 전에 별도 포터블 OBS에서 검증한다.
+SJ-Controller Pro 2.1.4 연동은 독에서 Stream Deck 체크 후 사용합니다. 이 PC의 같은 사용자만 연결하며 방송 잠금은 제어를 차단합니다. 모니터 장치와 음량을 먼저 설정하세요. 마이크를 스피커로 보내면 하울링이 발생할 수 있습니다.
+
+OBS Studio 33 Windows x64 정식판. 현장 방송 전에 별도 포터블 OBS에서 검증한다.
 
 1. OBS를 종료한다. 이전 시험판을 설치했다면 기존 obs-plugins/64bit/sj-audio-router.dll만 OBS 폴더 밖으로 옮겨 중복 로드를 막는다. ZIP의 plugins 폴더를 일반 설치판은 C:\ProgramData\obs-studio 아래에, 포터블은 OBS 루트에 병합한다. plugins/sj-audio-router/sj-audio-router.dll과 plugins/sj-audio-router/data/manifest.json을 함께 유지한다.
 2. OBS를 열고 독 메뉴에서 SJ-Audio Router를 켠다. 외부 마이크와 OBS 모니터링 소스가 표시되는지 확인한다. 표시만으로 SJ 출력은 시작되지 않는다.

@@ -38,6 +38,22 @@ int main(int argc, char **argv) {
         OBSSourceAutoRelease media = obs_source_create(mediaType.id, "opening", nullptr, nullptr);
         OBSSourceAutoRelease other = obs_source_create(input.id, "hidden", nullptr, nullptr);
         obs_set_output_source(3, mic);
+        auto test = [&](QString op, QString mode = "") {
+            return ui.deckRequest({{"op",op},{"source","mic"},{"mode",mode}});
+        };
+        ui.devices[0]->addItem("test","mock-endpoint");
+        ui.devices[0]->setCurrentIndex(ui.devices[0]->count()-1);
+        auto tracksBefore = obs_source_get_audio_mixers(mic);
+        ui.locked->setChecked(true);
+        if (test("mic","SJ")["ok"].toBool()) return 80;
+        ui.locked->setChecked(false);
+        if (!test("mic","OBS")["ok"].toBool() || test("status")["mode"] != "OBS") return 81;
+        if (!test("mic","toggle")["ok"].toBool() || test("status")["mode"] != "SJ") return 82;
+        if (!test("mic","toggle")["ok"].toBool() || test("status")["mode"] != "OBS") return 83;
+        test("mic","OFF");
+        ui.devices[0]->setCurrentIndex(1);
+        if (obs_source_get_audio_mixers(mic) != tracksBefore) return 84;
+        if (auto fx = filter(mic)) obs_source_filter_remove(mic,fx);
         ui.sync();
         if (ui.taps.size() != 1)
             return 3;

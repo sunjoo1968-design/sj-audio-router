@@ -18,7 +18,7 @@ try {
     $hashes = foreach ($f in $files) { "$( (Get-FileHash "$stage/$f").Hash )  $f" }
     Set-Content "$stage/SHA256SUMS.txt" $hashes -Encoding utf8NoBOM
     $files += 'SHA256SUMS.txt'
-    $name = "SJ-Audio-Router-v$($manifest.version)-OBS33-win64-test.zip"
+    $name = "SJ-Audio-Router-v$($manifest.version)-OBS33-win64.zip"
     $tmp = Join-Path $PSScriptRoot "build/$([guid]::NewGuid()).zip"
     $zip = [IO.Compression.ZipFile]::Open($tmp,'Create')
     try {
