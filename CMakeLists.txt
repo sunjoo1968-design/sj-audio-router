@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(sj-audio-router VERSION 1.0.0 LANGUAGES CXX)
+project(sj-audio-router VERSION 1.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(SDK "${CMAKE_CURRENT_SOURCE_DIR}/../../../OBS-Plugin Up/sdk" CACHE PATH "SJ SDK")
 set(OBS "${SDK}/obs33-final/obs-studio-33.0.0")

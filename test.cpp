@@ -18,6 +18,15 @@ int main() {
             return 3;
         std::cout << "600s drift " << d * 208 << " ppm ok\n";
     }
+    // Virtual eight-hour clock run with 60 fps quantization and a 10 ms/hour drift.
+    ClockTrend trend;
+    int measured=0;
+    for(long long i=1;i<=2880000;++i) {
+        auto t=i*10000000LL;
+        measured=trend.sample(t+50000000LL+t/360000, (t/16666667)*16666667);
+    }
+    if (measured < 77 || measured > 83 || trend.sample(1,1)!=0) return 7;
+    std::cout << "8h virtual A/V trend and timestamp reset OK\n";
     Queue q(48000, 60);
     std::vector<float> l(100000, 1), r(100000, -1);
     Frame o[32]{};

@@ -1,4 +1,4 @@
-# SJ-Audio Router v1.0.0 · SunjooAn
+# SJ-Audio Router v1.1.0 · SunjooAn
 
 SJ-Controller Pro 2.1.4 연동은 독에서 Stream Deck 체크 후 사용합니다. 이 PC의 같은 사용자만 연결하며 방송 잠금은 제어를 차단합니다. 모니터 장치와 음량을 먼저 설정하세요. 마이크를 스피커로 보내면 하울링이 발생할 수 있습니다.
 

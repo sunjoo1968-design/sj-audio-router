@@ -4,6 +4,25 @@
 #include <mutex>
 #include <vector>
 
+// Compare slowly changing source/video timestamps, ignoring frame cadence jitter.
+struct ClockTrend {
+    double baseline = 0, mean = 0;
+    long long last = 0, start = 0;
+    int sample(long long audio, long long video) {
+        if (!audio || !video) return 0;
+        const double offset = double(audio - video) / 1000000.;
+        if (!last || audio <= last || audio - last > 2000000000LL) {
+            start = last = audio;
+            baseline = mean = offset;
+            return 0;
+        }
+        mean += (offset - mean) * std::min(1., double(audio - last) / 5000000000.);
+        last = audio;
+        if (audio - start < 15000000000LL) baseline = mean;
+        return int(std::clamp(mean - baseline, -9999., 9999.));
+    }
+};
+
 struct Frame {
     float l = 0, r = 0;
 };

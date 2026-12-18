@@ -1,10 +1,12 @@
-# SJ-Audio Router v1.0.0 · SunjooAn
+# SJ-Audio Router v1.1.0 · SunjooAn
+
+장치를 다시 연결하면 저장된 ID로 재시도합니다. 각 열의 상태에 마우스를 올리면 장치별 연결 상태와 마지막 실패 코드가 보입니다. 그래프의 A/V 변화는 오디오 입력 타임스탬프와 OBS 영상 시계의 차이가 시작 기준에서 얼마나 달라졌는지 보여 줍니다. 장치 자체 지연이나 실제 송출 수신단 동기 측정은 포함하지 않습니다.
 
 SJ-Controller Pro 2.1.4 연동은 독에서 Stream Deck 체크 후 사용합니다. 이 PC의 같은 사용자만 연결하며 방송 잠금은 제어를 차단합니다. 모니터 장치와 음량을 먼저 설정하세요. 마이크를 스피커로 보내면 하울링이 발생할 수 있습니다.
 
 OBS Studio 33 Windows x64 전용 정식판. Exeldro 소스나 바이너리를 포함하지 않는다. OBS 및 Qt는 사용자 환경의 라이브러리를 사용한다.
 
-[정식 v1.0.0 설치 ZIP 다운로드](https://github.com/sunjoo1968-design/sj-audio-router/releases/download/v1.0.0/SJ-Audio-Router-v1.0.0-OBS33-win64.zip) · [릴리스 및 체크섬](https://github.com/sunjoo1968-design/sj-audio-router/releases/tag/v1.0.0)
+[정식 v1.1.0 설치 ZIP 다운로드](https://github.com/sunjoo1968-design/sj-audio-router/releases/download/v1.1.0/SJ-Audio-Router-v1.1.0-OBS33-win64.zip) · [릴리스 및 체크섬](https://github.com/sunjoo1968-design/sj-audio-router/releases/tag/v1.1.0)
 
 ![SJ-Audio Router에 예시 소스와 레벨을 표시한 화면](SJ-Audio-Router-v0.1.5-preview.png)
 

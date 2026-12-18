@@ -161,6 +161,8 @@ struct Tap {
     std::array<Pipe, N> pipes;
     int level[N]{};
     bool followMute = true, followVolume = false, active = true;
+    ClockTrend trend;
+    std::atomic<int> drift{0};
     MeterFeed meter;
     static void capture(void *ctx, obs_source_t *s, const audio_data *a, bool muted) {
         auto &t = *static_cast<Tap *>(ctx);
@@ -170,6 +172,7 @@ struct Tap {
         if (!r)
             r = l;
         std::lock_guard lock(t.mutex);
+        t.drift = t.trend.sample(a->timestamp, obs_get_video_frame_time());
         float gain = t.followVolume ? obs_source_get_volume(s) : 1.f;
         if ((t.followMute && muted) || (t.active && !obs_source_active(s)))
             gain = 0;
@@ -251,6 +254,7 @@ struct Dock : QWidget {
     qint64 lastScan = -5000;
     void scanNames() {
         lastScan = clock.elapsed();
+        endpointNames.clear();
         obs_enum_audio_monitoring_devices(
             [](void *ptr, const char *name, const char *id) {
                 static_cast<Dock *>(ptr)->endpointNames[id] = name;
@@ -650,7 +654,17 @@ struct Dock : QWidget {
                 int s = other->state;
                 state = (state < 0 || s < 0) ? -1 : std::max(state, s);
             }
-            status[i]->setToolTip(QString("직접 지정한 추가 출력 장치 %1개").arg(extras.size()));
+            QStringList lines;
+            auto describe = [&](const QString &id, Bus &output) {
+                const int st = output.state.load();
+                auto text = displayDevice(id) + " · " + (st<0 ? "재연결 중" : st==2 ? "연결됨" : st ? "연결 중" : "대기");
+                if (output.errors.load()) text += QString(" · 마지막 오류 0x%1 (%2회)")
+                    .arg(quint32(output.lastError.load()),8,16,QChar('0')).arg(output.errors.load());
+                lines << text;
+            };
+            if (!dest[i].isEmpty()) describe(dest[i],bus);
+            for (auto &[id,out] : extras) describe(id,*out);
+            status[i]->setToolTip(lines.join("\n"));
             status[i]->setText(conflict[i]  ? "중복 차단"
                                : state < 0  ? "재연결"
                                : state == 2 ? QString::number(std::max(0, columnDelay(i))) + " ms"
@@ -658,8 +672,24 @@ struct Dock : QWidget {
                                : dest[i].isEmpty() && extras.empty() ? "미지정"
                                                                      : "대기");
         }
-        if (!assigned.empty() && clock.elapsed() - lastScan > 3000)
+        if (clock.elapsed() - lastScan > 2500) {
+            const auto previous = endpointNames;
             scanNames();
+            if (previous != endpointNames) {
+                for (int i = 0; i < N; ++i) {
+                    auto box = devices[i];
+                    if (box->view()->isVisible()) { endpointNames = previous; continue; }
+                    QSignalBlocker guard(box);
+                    for (int j=0; j<box->count(); ++j) {
+                        auto id = box->itemData(j).toString();
+                        if (!id.isEmpty() && id!="@obs" && id!="default")
+                            box->setItemText(j, displayDevice(id));
+                    }
+                    for (auto it=endpointNames.cbegin(); it!=endpointNames.cend(); ++it)
+                        if (box->findData(it.key())<0) box->addItem(it.value(),it.key());
+                }
+            }
+        }
         summarize(assigned);
         draw(rows);
         updateStats();
@@ -685,18 +715,21 @@ struct Dock : QWidget {
             labels << QString("<span style='color:%1'>■ %2</span>  <b>%3</b>")
                           .arg(colors[i], names[i],
                                value < 0 ? QString("—") : QString::number(value) + " ms");
+            int drift = 0;
             unsigned empty = 0, drop = 0;
             for (auto &[id, t] : taps)
                 if (auto &q = t->pipes[i]) {
                     std::lock_guard guard(q->mutex);
+                    const int delta=t->drift.load();
+                    if (std::abs(delta)>std::abs(drift)) drift=delta;
                     empty += q->underruns;
                     drop += q->skips;
                 }
-            details << QString("%1 · 최고 %2 ms / 소진 %3 / 누적 정리 %4")
+            details << QString("%1 · 최고 %2 ms / 소진 %3 / 누적 정리 %4 / A/V 변화 %5 ms")
                            .arg(names[i])
                            .arg(peak)
                            .arg(empty)
-                           .arg(drop);
+                           .arg(drop).arg(drift);
         }
         while (timeline.first() < now - 60000)
             timeline.removeFirst();
@@ -942,6 +975,22 @@ struct Dock : QWidget {
         sync();
     }
     bool loadingDeck = false;
+    // Detach the tap and clear queued frames before giving monitoring back to OBS.
+    void restoreMonitor(obs_source_t *source) {
+        const QString id = obs_source_get_uuid(source);
+        ++monitorRevision[id];
+        auto it=taps.find(id);
+        if(it!=taps.end()){
+            std::lock_guard lock(it->second->mutex);
+            auto &pipe=it->second->pipes[0];
+            if(pipe) {
+                auto detached=std::move(pipe);
+                std::lock_guard guard(detached->mutex);
+                detached->clear();
+            }
+        }
+        obs_source_set_monitoring_enabled(source,true);
+    }
     QHash<QString, quint64> monitorRevision;
     QLocalServer *remote = new QLocalServer(this);
     QCheckBox *deck = new QCheckBox("Stream Deck");
@@ -996,7 +1045,10 @@ struct Dock : QWidget {
         if (adjust) level = std::clamp((op == "delta" ? level : 0) + std::clamp(q["level"].toInt(),-100,100),0,100);
         if (!f && (next || adjust)) f = filter(s,true);
         if (!f && (next || adjust)) return fail("필터 생성 실패");
-        if (mic && obs && mode != "OBS") obs_source_set_monitoring_enabled(s,false);
+        if (mic && obs && mode != "OBS") {
+            obs_source_set_monitoring_enabled(s,false);
+            if(obs_source_get_monitoring_enabled(s))return fail("OBS 모니터 해제 실패");
+        }
         if (f) {
             OBSDataAutoRelease patch = obs_data_create();
             obs_data_set_bool(patch,onKey(i),next);
@@ -1004,7 +1056,7 @@ struct Dock : QWidget {
             if (mic) obs_data_set_bool(patch,"taken",next && (obs || obs_data_get_bool(d,"taken")));
             obs_source_update(f,patch);
         }
-        if (mic && mode == "OBS") obs_source_set_monitoring_enabled(s,true);
+        if (mic && mode == "OBS") restoreMonitor(s);
         const QString uid = obs_source_get_uuid(s);
         if (!i && !adjust) ++monitorRevision[uid];
         sync();
@@ -1026,7 +1078,7 @@ struct Dock : QWidget {
                 obs_data_set_bool(patch,onKey(0),false);
                 obs_data_set_bool(patch,"taken",false);
                 obs_source_update(fx,patch);
-                obs_source_set_monitoring_enabled(src,true);
+                restoreMonitor(src);
                 sync();
                 requestSave();
             });
@@ -1146,13 +1198,13 @@ struct Dock : QWidget {
                 return;
             obs_source_filter_remove(s, f);
             if (taken)
-                obs_source_set_monitoring_enabled(s, true);
+                restoreMonitor(s);
         } else {
             OBSDataAutoRelease patch = obs_data_create();
             if (choice == restore) {
                 obs_data_set_bool(patch, "taken", false);
                 obs_data_set_bool(patch, onKey(0), false);
-                obs_source_set_monitoring_enabled(s, true);
+                restoreMonitor(s);
             } else {
                 auto k = choice == alias ? "alias" : "group";
                 bool ok;

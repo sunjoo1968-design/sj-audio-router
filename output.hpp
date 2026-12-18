@@ -14,6 +14,14 @@ using Pipe = std::shared_ptr<Queue>;
 using Microsoft::WRL::ComPtr;
 struct Bus {
     std::atomic<int> volume{70}, delay{0}, state{0};
+    std::atomic<HRESULT> lastError{S_OK};
+    std::atomic<unsigned> errors{0};
+    bool failed(HRESULT hr) {
+        if (SUCCEEDED(hr)) return false;
+        lastError = hr;
+        ++errors;
+        return true;
+    }
     std::atomic<bool> mute{false};
     std::atomic<unsigned> reset{0};
     std::mutex mutex;
@@ -31,7 +39,7 @@ struct Bus {
         pipes = std::move(next);
     }
     void run(std::stop_token stop) {
-        if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+        if (failed(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
             state = -1;
             return;
         }
@@ -64,23 +72,25 @@ struct Bus {
         ComPtr<IMMDevice> endpoint;
         ComPtr<IAudioClient> client;
         ComPtr<IAudioRenderClient> render;
-        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+        if (failed(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                     IID_PPV_ARGS(&enumerator))))
             return false;
-        if (FAILED(id == L"default" ? enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &endpoint)
+        if (failed(id == L"default" ? enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &endpoint)
                                     : enumerator->GetDevice(id.c_str(), &endpoint)))
             return false;
-        if (FAILED(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+        if (failed(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                                       (void **)client.GetAddressOf())))
             return false;
+        DWORD activeState = 0;
+        if (failed(endpoint->GetState(&activeState)) || (activeState != DEVICE_STATE_ACTIVE && failed(AUDCLNT_E_DEVICE_INVALIDATED))) return false;
         WAVEFORMATEX fmt{WAVE_FORMAT_IEEE_FLOAT, 2, DWORD(hz), DWORD(hz * 8), 8, 32, 0};
-        if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+        if (failed(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
                                       AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                                           AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                                       300000, 0, &fmt, nullptr)))
             return false;
         UINT32 capacity;
-        if (FAILED(client->GetBufferSize(&capacity)) || FAILED(client->GetService(IID_PPV_ARGS(&render))))
+        if (failed(client->GetBufferSize(&capacity)) || failed(client->GetService(IID_PPV_ARGS(&render))))
             return false;
         std::vector<Frame> mix(capacity);
         std::vector<Pipe> active;
@@ -92,7 +102,7 @@ struct Bus {
                 p->clear();
             }
         }
-        if (FAILED(client->Start()))
+        if (failed(client->Start()))
             return false;
         state = 2;
         float gain = 0;
@@ -104,7 +114,7 @@ struct Bus {
                 active = pipes;
             }
             UINT32 padding;
-            if (FAILED(client->GetCurrentPadding(&padding)) || padding > capacity)
+            if (failed(client->GetCurrentPadding(&padding)) || (padding > capacity && failed(E_UNEXPECTED)))
                 return false;
             UINT32 n = capacity - padding;
             if (n) {
@@ -114,7 +124,7 @@ struct Bus {
                     peak = std::max(peak, p->mix(mix.data(), n));
                 delay = peak;
                 BYTE *bytes = nullptr;
-                if (FAILED(render->GetBuffer(n, &bytes)))
+                if (failed(render->GetBuffer(n, &bytes)))
                     return false;
                 auto out = reinterpret_cast<Frame *>(bytes);
                 float target = mute ? 0.f : volume.load() * .01f;
@@ -122,7 +132,7 @@ struct Bus {
                     gain += std::clamp(target - gain, -.002f, .002f);
                     out[i] = {std::clamp(mix[i].l * gain, -1.f, 1.f), std::clamp(mix[i].r * gain, -1.f, 1.f)};
                 }
-                if (FAILED(render->ReleaseBuffer(n, 0)))
+                if (failed(render->ReleaseBuffer(n, 0)))
                     return false;
             }
             Sleep(3);
